@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Pod
+
+metadata:
+  name: runner
+
+spec:
+  restartPolicy: Never
+
+  containers:
+    - name: runner
+      image: ubuntu:latest
+      command:
+            - sh
+            - -c
+            - |
+              echo "Hello from Kubernetes"
+              pwd
+              ls /
+              date

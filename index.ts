@@ -1,4 +1,5 @@
 import express from "express"
+import { exec } from "child_process"
 import {
     type Workflow,
     type stepstate,
@@ -6,6 +7,9 @@ import {
     workflowStatus,
     type step
 } from "./types"
+import { exitCode, stderr, stdout } from "process";
+import { executeCommand } from "./Kubernetes";
+
 
 const app = express();
 app.use(express.json());
@@ -72,41 +76,61 @@ app.post("/workflows", (req, res) => {
 
 })
 
-function processQueuedSteps() {
-    if (stepsQueued.length == 0) {
+async function processQueuedSteps() {
+    if (stepsQueued.length === 0) {
         workerRunning = false;
         return;
     }
 
     const item = stepsQueued.shift()!;
-    const workflow = workflowStore.get(item?.workflowId)!;
+    const workflow = workflowStore.get(item.workflowId)!;
+
     if (workflow.worflowStatus === workflowStatus.PENDING) {
         workflow.worflowStatus = workflowStatus.RUNNING;
     }
+
     const step = item.step;
+    const state = workflow.stepStates.get(step.id)!;
 
-    console.log(`RUNNING ${step.command}`);
-    workflow.stepStates.get(step.id)!.status = StepStatus.RUNNING;
+    state.status = StepStatus.RUNNING;
+    state.started_at = Date.now();
 
-    setTimeout(() => {
-        workflow.stepStates.get(step.id)!.status = StepStatus.COMPLETED;
-        const allCompleted = [...workflow.stepStates.values()].every(
-            state => state.status === StepStatus.COMPLETED
-        );
+    try {
+        const result = await executeCommand(step.command);
 
-        if (allCompleted) {
-            workflow.worflowStatus = workflowStatus.COMPLETED;
-            console.log(`Workflow ${workflow.workflowId} COMPLETED`);
-        }
-        const readysteps = getReadysteps(workflow);
-        for (const step of readysteps) {
-            workflow.stepStates.get(step.id)!.status = StepStatus.QUEUED;
-            stepsQueued.push({ workflowId: workflow.workflowId, step });
-        }
+        state.output = result.output;
+        state.error = result.error;
+        state.finished_at = Date.now();
+        state.status = StepStatus.COMPLETED;
+    } catch (err) {
+        state.status = StepStatus.FAILED;
+        state.finished_at = Date.now();
+        state.error = String(err);
 
         processQueuedSteps();
+        return;
+    }
 
-    }, 2000)
+    const allCompleted = [...workflow.stepStates.values()].every(
+        state => state.status === StepStatus.COMPLETED
+    );
+
+    if (allCompleted) {
+        workflow.worflowStatus = workflowStatus.COMPLETED;
+        console.log(`Workflow ${workflow.workflowId} COMPLETED`);
+    }
+
+    const readySteps = getReadysteps(workflow);
+
+    for (const step of readySteps) {
+        workflow.stepStates.get(step.id)!.status = StepStatus.QUEUED;
+        stepsQueued.push({
+            workflowId: workflow.workflowId,
+            step,
+        });
+    }
+
+    processQueuedSteps();
 }
 
 function getReadysteps(workflow: Workflow): step[] {
